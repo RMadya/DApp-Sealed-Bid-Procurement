@@ -4,10 +4,6 @@
 
 Aplikasi ini menggabungkan **skema kriptografi *Commit-Reveal***, **manajemen jaminan *Bid Bond* & *Slashing***, **kontrol akses berbasis peran (RBAC)**, serta **penyimpanan dokumen terdesentralisasi (IPFS)** yang dioptimalkan untuk jaringan blockchain lokal EVM (**CointMU Devnet** & **Hardhat Localhost**).
 
-<ElicitationsGroup message="Untuk melengkapi dokumen di repository GitHub Anda:">
-  <Elicitation label="Buatkan file .env.example dan .gitignore standar Hardhat" query="Buatkan isi file .env.example dan .gitignore yang aman agar private key dan file build Hardhat tidak ikut ter-push ke GitHub."/>
-  <Elicitation label="Buatkan file DEMO_GUIDE.md untuk panduan presentasi kelompok" query="Buatkan file DEMO_GUIDE.md lengkap berisi skenario live demo 5 menit dengan 3 akun MetaMask dan daftar tanya-jawab dosen penguji."/>
-</ElicitationsGroup>
 ---
 
 ## Fitur Utama & Mekanisme Blockchain
