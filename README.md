@@ -36,6 +36,11 @@ Aplikasi ini menggabungkan **skema kriptografi *Commit-Reveal***, **manajemen ja
 | **Decentralized Storage** | IPFS (Pinata REST API) | Penyimpanan file PDF RKS dan Proposal Teknis (*off-chain storage*, *on-chain CID*). |
 | **Frontend DApp** | HTML5, Tailwind CSS, Vanilla JS (ES6+), `ethers.js` v6 | Antarmuka *Enterprise Buyer*, *Vendor Workspace*, kalkulator hash lokal, & *Live Audit Trail*. |
 
+<ElicitationsGroup message="Untuk melengkapi dokumen di repository GitHub Anda:">
+  <Elicitation label="Buatkan file .env.example dan .gitignore standar Hardhat" query="Buatkan isi file .env.example dan .gitignore yang aman agar private key dan file build Hardhat tidak ikut ter-push ke GitHub."/>
+  <Elicitation label="Buatkan file DEMO_GUIDE.md untuk panduan presentasi kelompok" query="Buatkan file DEMO_GUIDE.md lengkap berisi skenario live demo 5 menit dengan 3 akun MetaMask dan daftar tanya-jawab dosen penguji."/>
+</ElicitationsGroup>
+
 ---
 
 ## Struktur Direktori Proyek
@@ -59,7 +64,3 @@ Aplikasi ini menggabungkan **skema kriptografi *Commit-Reveal***, **manajemen ja
 └── package.json                     # Dependensi proyek dan skrip NPM
 
 
-<ElicitationsGroup message="Untuk melengkapi dokumen di repository GitHub Anda:">
-  <Elicitation label="Buatkan file .env.example dan .gitignore standar Hardhat" query="Buatkan isi file .env.example dan .gitignore yang aman agar private key dan file build Hardhat tidak ikut ter-push ke GitHub."/>
-  <Elicitation label="Buatkan file DEMO_GUIDE.md untuk panduan presentasi kelompok" query="Buatkan file DEMO_GUIDE.md lengkap berisi skenario live demo 5 menit dengan 3 akun MetaMask dan daftar tanya-jawab dosen penguji."/>
-</ElicitationsGroup>
