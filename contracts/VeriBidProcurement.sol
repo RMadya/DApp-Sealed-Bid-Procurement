@@ -20,11 +20,20 @@ contract VeriBidProcurement is AccessControl, ReentrancyGuard {
     //                                  ROLES
     // =========================================================================
 
-    /// @notice Role granted to verified Enterprise Buyers allowed to create tenders and whitelist vendors.
+    /// @notice Role granted to verified Enterprise Buyers allowed to create and manage tenders.
     bytes32 public constant BUYER_ROLE = keccak256("BUYER_ROLE");
 
     /// @notice Role granted to KYB-verified Vendors permitted to submit sealed bids.
     bytes32 public constant VENDOR_ROLE = keccak256("VENDOR_ROLE");
+
+    /// @notice Independent KYB authority that registers vendors.
+    bytes32 public constant VENDOR_REGISTRAR_ROLE = keccak256("VENDOR_REGISTRAR_ROLE");
+
+    address public vendorRegistrar;
+
+    bytes32 public constant COMMITMENT_TYPEHASH = keccak256(
+        "VeriBidCommitment(uint256 version,uint256 chainId,address contractAddress,uint256 tenderId,address vendor,uint256 amount,bytes32 salt)"
+    );
 
     // =========================================================================
     //                                  ENUMS
@@ -155,6 +164,7 @@ contract VeriBidProcurement is AccessControl, ReentrancyGuard {
     error ZeroBidBond();
     error InvalidDuration();
     error ZeroAddress();
+    error ConflictingRoles(address account);
     error ArrayLengthMismatch();
     error AlreadyCommitted(uint256 tenderId, address vendor);
     error IncorrectBidBond(uint256 expected, uint256 provided);
@@ -170,6 +180,7 @@ contract VeriBidProcurement is AccessControl, ReentrancyGuard {
     error NothingToSlash(uint256 tenderId);
     error TransferFailed(address recipient, uint256 amount);
     error DirectTransferNotAllowed();
+    error UseVendorRegistryFunctions();
 
     // =========================================================================
     //                                 EVENTS
@@ -275,6 +286,12 @@ contract VeriBidProcurement is AccessControl, ReentrancyGuard {
         uint256 timestamp
     );
 
+    event VendorRegistrarUpdated(
+        address indexed previousRegistrar,
+        address indexed newRegistrar,
+        address indexed updatedBy
+    );
+
     /**
      * @notice Emitted when a new Enterprise Buyer address is authorized by the admin.
      */
@@ -320,11 +337,11 @@ contract VeriBidProcurement is AccessControl, ReentrancyGuard {
     }
 
     /**
-     * @notice Prevents the tender's own buyer from submitting or revealing a bid (anti-wash-bidding).
+     * @notice Prevents buyers from submitting or revealing bids, including on another buyer's tender.
      * @param _tenderId ID of the tender.
      */
     modifier notBuyer(uint256 _tenderId) {
-        if (msg.sender == tenders[_tenderId].buyer) {
+        if (msg.sender == tenders[_tenderId].buyer || hasRole(BUYER_ROLE, msg.sender)) {
             revert BuyerCannotBid(_tenderId, msg.sender);
         }
         _;
@@ -386,13 +403,70 @@ contract VeriBidProcurement is AccessControl, ReentrancyGuard {
     // =========================================================================
 
     /**
-     * @notice Initializes the contract, assigning DEFAULT_ADMIN_ROLE and BUYER_ROLE to the deployer
-     *         and setting BUYER_ROLE as the admin of VENDOR_ROLE for streamlined KYB onboarding.
+     * @notice Initializes admin and buyer roles for the deployer and assigns a separate KYB registrar.
+     * @dev The registrar is the sole admin of VENDOR_ROLE and must be operationally independent.
+     * @param _vendorRegistrar Independent KYB registrar; must be a different address from the deployer.
      */
-    constructor() {
+    constructor(address _vendorRegistrar) {
+        if (_vendorRegistrar == address(0)) revert ZeroAddress();
+        if (_vendorRegistrar == msg.sender) revert ConflictingRoles(_vendorRegistrar);
+
         _grantRole(DEFAULT_ADMIN_ROLE, msg.sender);
         _grantRole(BUYER_ROLE, msg.sender);
-        _setRoleAdmin(VENDOR_ROLE, BUYER_ROLE);
+        _grantRole(VENDOR_REGISTRAR_ROLE, _vendorRegistrar);
+        vendorRegistrar = _vendorRegistrar;
+        _setRoleAdmin(VENDOR_REGISTRAR_ROLE, DEFAULT_ADMIN_ROLE);
+        _setRoleAdmin(VENDOR_ROLE, VENDOR_REGISTRAR_ROLE);
+    }
+
+    function grantRole(bytes32 role, address account) public override {
+        if (role == VENDOR_ROLE || role == VENDOR_REGISTRAR_ROLE) {
+            revert UseVendorRegistryFunctions();
+        }
+        if (
+            (role == BUYER_ROLE && (
+                hasRole(VENDOR_ROLE, account) ||
+                hasRole(VENDOR_REGISTRAR_ROLE, account)
+            )) ||
+            (role == VENDOR_REGISTRAR_ROLE && (
+                hasRole(BUYER_ROLE, account) ||
+                hasRole(VENDOR_ROLE, account)
+            ))
+        ) revert ConflictingRoles(account);
+        super.grantRole(role, account);
+    }
+
+    function revokeRole(bytes32 role, address account) public override {
+        if (role == VENDOR_ROLE || role == VENDOR_REGISTRAR_ROLE) {
+            revert UseVendorRegistryFunctions();
+        }
+        super.revokeRole(role, account);
+    }
+
+    function renounceRole(bytes32 role, address callerConfirmation) public override {
+        if (role == VENDOR_ROLE || role == VENDOR_REGISTRAR_ROLE) {
+            revert UseVendorRegistryFunctions();
+        }
+        super.renounceRole(role, callerConfirmation);
+    }
+
+    function rotateVendorRegistrar(
+        address _newRegistrar
+    ) external onlyRole(DEFAULT_ADMIN_ROLE) {
+        if (_newRegistrar == address(0)) revert ZeroAddress();
+        if (
+            hasRole(BUYER_ROLE, _newRegistrar) ||
+            hasRole(VENDOR_ROLE, _newRegistrar)
+        ) revert ConflictingRoles(_newRegistrar);
+
+        address previousRegistrar = vendorRegistrar;
+        if (_newRegistrar == previousRegistrar) revert ConflictingRoles(_newRegistrar);
+
+        _revokeRole(VENDOR_REGISTRAR_ROLE, previousRegistrar);
+        _grantRole(VENDOR_REGISTRAR_ROLE, _newRegistrar);
+        vendorRegistrar = _newRegistrar;
+
+        emit VendorRegistrarUpdated(previousRegistrar, _newRegistrar, msg.sender);
     }
 
     // =========================================================================
@@ -405,6 +479,10 @@ contract VeriBidProcurement is AccessControl, ReentrancyGuard {
      */
     function grantBuyerRole(address _buyer) external onlyRole(DEFAULT_ADMIN_ROLE) {
         if (_buyer == address(0)) revert ZeroAddress();
+        if (
+            hasRole(VENDOR_ROLE, _buyer) ||
+            hasRole(VENDOR_REGISTRAR_ROLE, _buyer)
+        ) revert ConflictingRoles(_buyer);
         _grantRole(BUYER_ROLE, _buyer);
         emit BuyerAuthorized(_buyer, msg.sender, block.timestamp);
     }
@@ -420,14 +498,14 @@ contract VeriBidProcurement is AccessControl, ReentrancyGuard {
     }
 
     /**
-     * @notice Registers a single KYB-verified vendor with its legal entity name.
+     * @notice Registers a single independently KYB-verified vendor with its legal entity name.
      * @param _vendor Wallet address of the vendor.
      * @param _companyName Legal corporate name of the vendor.
      */
     function registerVendor(
         address _vendor,
         string calldata _companyName
-    ) external onlyRole(BUYER_ROLE) {
+    ) external onlyRole(VENDOR_REGISTRAR_ROLE) {
         _registerVendorInternal(_vendor, _companyName);
     }
 
@@ -439,7 +517,7 @@ contract VeriBidProcurement is AccessControl, ReentrancyGuard {
     function batchRegisterVendors(
         address[] calldata _vendors,
         string[] calldata _companyNames
-    ) external onlyRole(BUYER_ROLE) {
+    ) external onlyRole(VENDOR_REGISTRAR_ROLE) {
         uint256 len = _vendors.length;
         if (len != _companyNames.length) revert ArrayLengthMismatch();
 
@@ -456,7 +534,7 @@ contract VeriBidProcurement is AccessControl, ReentrancyGuard {
      * @dev Existing committed bids remain revealable and refundable to prevent buyer censorship.
      * @param _vendor Wallet address of the vendor to revoke.
      */
-    function revokeVendor(address _vendor) external onlyRole(BUYER_ROLE) {
+    function revokeVendor(address _vendor) external onlyRole(VENDOR_REGISTRAR_ROLE) {
         if (_vendor == address(0)) revert ZeroAddress();
         _revokeRole(VENDOR_ROLE, _vendor);
         emit VendorRevoked(_vendor, msg.sender, block.timestamp);
@@ -553,10 +631,10 @@ contract VeriBidProcurement is AccessControl, ReentrancyGuard {
      * @notice Submits a sealed bid commitment hash, anchors the technical proposal IPFS CID,
      *         and escrows the exact mandatory Bid Bond in native coins.
      * @dev Plaintext bid prices are NEVER sent on-chain in this phase.
-     *      The hash MUST equal `keccak256(abi.encodePacked(bidAmount, secretSalt, msg.sender))`.
-     *      Binding `msg.sender` inside the hash prevents mempool front-running / commitment copying.
+     *      The hash must be computed with `computeCommitmentHash`, binding the chain, contract,
+     *      tender, vendor, amount, and salt to prevent replay and commitment copying.
      * @param _tenderId Target tender ID.
-     * @param _commitmentHash Pre-computed Keccak-256 hash of `(bidAmount, secretSalt, msg.sender)`.
+     * @param _commitmentHash Domain-separated commitment hash for this tender and vendor.
      * @param _proposalIpfsCid IPFS CID of the vendor's technical proposal PDF (without price).
      */
     function commitBid(
@@ -640,7 +718,12 @@ contract VeriBidProcurement is AccessControl, ReentrancyGuard {
         if (!bid.committed) revert BidNotCommitted(_tenderId, msg.sender);
         if (bid.revealed) revert BidAlreadyRevealed(_tenderId, msg.sender);
 
-        bytes32 computedHash = keccak256(abi.encodePacked(_bidAmount, _secretSalt, msg.sender));
+        bytes32 computedHash = _computeCommitmentHash(
+            _tenderId,
+            _bidAmount,
+            _secretSalt,
+            msg.sender
+        );
         if (computedHash != bid.commitmentHash) {
             revert CommitmentMismatch(bid.commitmentHash, computedHash);
         }
@@ -915,20 +998,23 @@ contract VeriBidProcurement is AccessControl, ReentrancyGuard {
     }
 
     /**
-     * @notice Pure helper matching the contract's exact commitment hash derivation formula.
+     * @notice Computes the domain-separated commitment hash for a tender and vendor.
      * @dev Intended for off-chain `eth_call` verification by auditors and unit tests.
      *      Never pass secret preimages via an on-chain state-changing transaction during Commit phase!
+     *      The hash is bound to this chain, contract deployment, tender, and vendor.
+     * @param _tenderId Tender ID.
      * @param _bidAmount Bid amount in wei.
      * @param _secretSalt 32-byte secret salt.
      * @param _vendor Vendor wallet address.
      * @return Keccak-256 commitment hash.
      */
     function computeCommitmentHash(
+        uint256 _tenderId,
         uint256 _bidAmount,
         bytes32 _secretSalt,
         address _vendor
-    ) external pure returns (bytes32) {
-        return keccak256(abi.encodePacked(_bidAmount, _secretSalt, _vendor));
+    ) external view returns (bytes32) {
+        return _computeCommitmentHash(_tenderId, _bidAmount, _secretSalt, _vendor);
     }
 
     // =========================================================================
@@ -941,11 +1027,33 @@ contract VeriBidProcurement is AccessControl, ReentrancyGuard {
     ) internal {
         if (_vendor == address(0)) revert ZeroAddress();
         if (bytes(_companyName).length == 0) revert EmptyCompanyName();
+        if (
+            hasRole(BUYER_ROLE, _vendor) ||
+            hasRole(VENDOR_REGISTRAR_ROLE, _vendor)
+        ) revert ConflictingRoles(_vendor);
 
         _grantRole(VENDOR_ROLE, _vendor);
         vendorCompanyNames[_vendor] = _companyName;
 
         emit VendorRegistered(_vendor, msg.sender, _companyName, block.timestamp);
+    }
+
+    function _computeCommitmentHash(
+        uint256 _tenderId,
+        uint256 _bidAmount,
+        bytes32 _secretSalt,
+        address _vendor
+    ) internal view returns (bytes32) {
+        return keccak256(abi.encode(
+            COMMITMENT_TYPEHASH,
+            1,
+            block.chainid,
+            address(this),
+            _tenderId,
+            _vendor,
+            _bidAmount,
+            _secretSalt
+        ));
     }
 
     function _getPhase(uint256 _tenderId) internal view returns (TenderPhase) {

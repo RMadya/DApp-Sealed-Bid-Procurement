@@ -1,14 +1,20 @@
 {
   "contractName": "VeriBidProcurement",
-  "address": "0x5FbDB2315678afecb367f032d93F642f64180aa3",
+  "address": "",
   "chainId": 31337,
   "networkName": "localhost",
-  "deployer": "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266",
-  "deploymentTxHash": "0x919461554fa3bcb00f2406f30cdfac707924812f03ec1c2fdd7abbe26b91992d",
-  "deployedAt": "2026-12-12T07:02:05.653Z",
+  "deployer": "",
+  "deploymentTxHash": null,
+  "deployedAt": null,
   "abi": [
     {
-      "inputs": [],
+      "inputs": [
+        {
+          "internalType": "address",
+          "name": "_vendorRegistrar",
+          "type": "address"
+        }
+      ],
       "stateMutability": "nonpayable",
       "type": "constructor"
     },
@@ -183,6 +189,17 @@
       "type": "error"
     },
     {
+      "inputs": [
+        {
+          "internalType": "address",
+          "name": "account",
+          "type": "address"
+        }
+      ],
+      "name": "ConflictingRoles",
+      "type": "error"
+    },
+    {
       "inputs": [],
       "name": "DirectTransferNotAllowed",
       "type": "error"
@@ -328,6 +345,11 @@
         }
       ],
       "name": "UnauthorizedBuyer",
+      "type": "error"
+    },
+    {
+      "inputs": [],
+      "name": "UseVendorRegistryFunctions",
       "type": "error"
     },
     {
@@ -811,6 +833,31 @@
         {
           "indexed": true,
           "internalType": "address",
+          "name": "previousRegistrar",
+          "type": "address"
+        },
+        {
+          "indexed": true,
+          "internalType": "address",
+          "name": "newRegistrar",
+          "type": "address"
+        },
+        {
+          "indexed": true,
+          "internalType": "address",
+          "name": "updatedBy",
+          "type": "address"
+        }
+      ],
+      "name": "VendorRegistrarUpdated",
+      "type": "event"
+    },
+    {
+      "anonymous": false,
+      "inputs": [
+        {
+          "indexed": true,
+          "internalType": "address",
           "name": "vendor",
           "type": "address"
         },
@@ -849,7 +896,33 @@
     },
     {
       "inputs": [],
+      "name": "COMMITMENT_TYPEHASH",
+      "outputs": [
+        {
+          "internalType": "bytes32",
+          "name": "",
+          "type": "bytes32"
+        }
+      ],
+      "stateMutability": "view",
+      "type": "function"
+    },
+    {
+      "inputs": [],
       "name": "DEFAULT_ADMIN_ROLE",
+      "outputs": [
+        {
+          "internalType": "bytes32",
+          "name": "",
+          "type": "bytes32"
+        }
+      ],
+      "stateMutability": "view",
+      "type": "function"
+    },
+    {
+      "inputs": [],
+      "name": "VENDOR_REGISTRAR_ROLE",
       "outputs": [
         {
           "internalType": "bytes32",
@@ -936,6 +1009,11 @@
       "inputs": [
         {
           "internalType": "uint256",
+          "name": "_tenderId",
+          "type": "uint256"
+        },
+        {
+          "internalType": "uint256",
           "name": "_bidAmount",
           "type": "uint256"
         },
@@ -958,7 +1036,7 @@
           "type": "bytes32"
         }
       ],
-      "stateMutability": "pure",
+      "stateMutability": "view",
       "type": "function"
     },
     {
@@ -1558,6 +1636,19 @@
     {
       "inputs": [
         {
+          "internalType": "address",
+          "name": "_newRegistrar",
+          "type": "address"
+        }
+      ],
+      "name": "rotateVendorRegistrar",
+      "outputs": [],
+      "stateMutability": "nonpayable",
+      "type": "function"
+    },
+    {
+      "inputs": [
+        {
           "internalType": "uint256",
           "name": "_tenderId",
           "type": "uint256"
@@ -1638,6 +1729,19 @@
           "internalType": "string",
           "name": "",
           "type": "string"
+        }
+      ],
+      "stateMutability": "view",
+      "type": "function"
+    },
+    {
+      "inputs": [],
+      "name": "vendorRegistrar",
+      "outputs": [
+        {
+          "internalType": "address",
+          "name": "",
+          "type": "address"
         }
       ],
       "stateMutability": "view",

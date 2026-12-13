@@ -239,11 +239,11 @@
         <div id="panel-buyer" class="hidden bg-white rounded-xl border border-indigo-200 shadow-sm overflow-hidden">
           <div class="bg-indigo-950 text-white px-5 py-3.5 flex items-center justify-between">
             <div>
-              <h2 class="text-sm font-bold tracking-wide">Enterprise Buyer Console</h2>
-              <p class="text-[11px] text-indigo-200">Fase 1: Publikasi Tender &amp; Whitelist KYB Vendor</p>
+              <h2 class="text-sm font-bold tracking-wide">Procurement Operations Console</h2>
+              <p class="text-[11px] text-indigo-200">Publikasi tender dan registrasi vendor KYB independen</p>
             </div>
             <span class="px-2 py-0.5 text-[10px] font-bold uppercase bg-indigo-500/30 border border-indigo-400/40 rounded">
-              BUYER_ROLE
+              AUTHORIZED OPERATOR
             </span>
           </div>
 
@@ -367,7 +367,7 @@
             <!-- Form Register KYB Vendor -->
             <form id="form-register-vendor" class="space-y-3 pt-4 border-t border-slate-200">
               <h3 class="text-xs font-bold uppercase tracking-wider text-slate-700">
-                Daftarkan Vendor KYB (Whitelist)
+                Daftarkan Vendor KYB (Khusus Registrar)
               </h3>
               <div>
                 <label for="vendor-reg-address" class="block text-xs font-semibold text-slate-700 mb-1">
@@ -668,6 +668,10 @@
             </span>
           </div>
           <div class="p-5 space-y-3 text-xs">
+            <div>
+              <label for="audit-calc-tender-id" class="block font-semibold text-slate-700 mb-1">Tender ID</label>
+              <input id="audit-calc-tender-id" type="number" min="1" step="1" placeholder="1" class="w-full rounded-lg border border-slate-300 px-3 py-1.5 font-mono" />
+            </div>
             <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <label for="audit-calc-amount" class="block font-semibold text-slate-700 mb-1">Harga (CMU/ETH)</label>

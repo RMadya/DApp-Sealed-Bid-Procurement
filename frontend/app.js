@@ -73,7 +73,12 @@
     abi: null,
     contractRead: null,
     contractWrite: null,
-    roles: { isAdmin: false, isBuyer: false, isVendor: false },
+    roles: {
+      isAdmin: false,
+      isBuyer: false,
+      isVendor: false,
+      isVendorRegistrar: false,
+    },
     vendorCompanyName: "",
     tenders: [],
     selectedTenderId: null,
@@ -161,6 +166,7 @@
       "audit-calc-amount",
       "audit-calc-vendor",
       "audit-calc-salt",
+      "audit-calc-tender-id",
       "audit-calc-result",
       "btn-refresh-data",
       "tender-list-container",
@@ -246,15 +252,44 @@
     return ethers.id(trimmed);
   }
 
-  function computeLocalCommitment(bidAmountEtherStr, rawSalt, vendorAddress) {
+  function computeLocalCommitment(tenderId, bidAmountEtherStr, rawSalt, vendorAddress) {
+    if (!tenderId || !Number.isSafeInteger(Number(tenderId)) || Number(tenderId) < 1) return null;
     if (!bidAmountEtherStr || Number(bidAmountEtherStr) < 0) return null;
     const saltBytes32 = normalizeSaltToBytes32(rawSalt);
-    if (!saltBytes32 || !ethers.isAddress(vendorAddress)) return null;
+    if (
+      !saltBytes32 ||
+      !ethers.isAddress(vendorAddress) ||
+      !ethers.isAddress(state.contractAddress)
+    ) return null;
     try {
       const bidWei = ethers.parseEther(String(bidAmountEtherStr));
-      const commitmentHash = ethers.solidityPackedKeccak256(
-        ["uint256", "bytes32", "address"],
-        [bidWei, saltBytes32, vendorAddress]
+      const preset = NETWORK_PRESETS[state.targetNetworkKey] || NETWORK_PRESETS.cointmu;
+      const commitmentTypehash = ethers.id(
+        "VeriBidCommitment(uint256 version,uint256 chainId,address contractAddress,uint256 tenderId,address vendor,uint256 amount,bytes32 salt)"
+      );
+      const commitmentHash = ethers.keccak256(
+        ethers.AbiCoder.defaultAbiCoder().encode(
+          [
+            "bytes32",
+            "uint256",
+            "uint256",
+            "address",
+            "uint256",
+            "address",
+            "uint256",
+            "bytes32",
+          ],
+          [
+            commitmentTypehash,
+            1,
+            preset.chainId,
+            state.contractAddress,
+            Number(tenderId),
+            vendorAddress,
+            bidWei,
+            saltBytes32,
+          ]
+        )
       );
       return { bidWei, saltBytes32, commitmentHash };
     } catch {
@@ -357,9 +392,11 @@
                 parsed.args[1]
               )} bukan pemilik tender #${parsed.args[0]}.`;
             case "BuyerCannotBid":
-              return `BuyerCannotBid: Enterprise Buyer tidak diizinkan menawar pada tendernya sendiri.`;
+              return `BuyerCannotBid: Akun Enterprise Buyer tidak diizinkan menawar di tender mana pun.`;
+            case "ConflictingRoles":
+              return `ConflictingRoles: Akun tidak dapat memiliki role Buyer dan Vendor sekaligus.`;
             case "VendorNotRegistered":
-              return `VendorNotRegistered: Alamat wallet Anda belum memiliki VENDOR_ROLE (belum di-whitelist Buyer).`;
+              return `VendorNotRegistered: Alamat wallet Anda belum memiliki VENDOR_ROLE (belum didaftarkan registrar KYB).`;
             case "IncorrectBidBond":
               return `IncorrectBidBond: Nilai Bid Bond harus tepat ${formatCoin(
                 parsed.args[0]
@@ -636,7 +673,12 @@
   // ROLE DETECTION & UI ADAPTATION
   // =========================================================================
   async function refreshRoles() {
-    state.roles = { isAdmin: false, isBuyer: false, isVendor: false };
+    state.roles = {
+      isAdmin: false,
+      isBuyer: false,
+      isVendor: false,
+      isVendorRegistrar: false,
+    };
     state.vendorCompanyName = "";
 
     if (state.contractRead && state.account) {
@@ -644,7 +686,11 @@
         const [isAdmin, isBuyer, isVendor] = await state.contractRead.getRoleStatus(
           state.account
         );
-        state.roles = { isAdmin, isBuyer, isVendor };
+        const isVendorRegistrar = await state.contractRead.hasRole(
+          await state.contractRead.VENDOR_REGISTRAR_ROLE(),
+          state.account
+        );
+        state.roles = { isAdmin, isBuyer, isVendor, isVendorRegistrar };
         if (isVendor) {
           state.vendorCompanyName = await state.contractRead.vendorCompanyNames(
             state.account
@@ -655,13 +701,15 @@
       }
     }
 
-    const { isBuyer, isVendor } = state.roles;
+    const { isAdmin, isBuyer, isVendor, isVendorRegistrar } = state.roles;
 
-    if (isBuyer) {
+    if (isBuyer || isAdmin || isVendorRegistrar) {
       el["panel-buyer"].classList.remove("hidden");
     } else {
       el["panel-buyer"].classList.add("hidden");
     }
+    el["form-create-tender"].classList.toggle("hidden", !isBuyer);
+    el["form-register-vendor"].classList.toggle("hidden", !isVendorRegistrar);
 
     if (isVendor) {
       el["panel-vendor"].classList.remove("hidden");
@@ -673,7 +721,13 @@
     }
 
     // Update Role Badge & KPI
-    if (isBuyer && isVendor) {
+    if (isVendorRegistrar) {
+      el["role-badge"].textContent = "Role: KYB Vendor Registrar";
+      el["role-badge"].className =
+        "hidden sm:inline-flex items-center px-3 py-1.5 rounded-lg text-xs font-semibold bg-violet-500/20 text-violet-200 border border-violet-400/40";
+      el["kpi-role-title"].textContent = "KYB Vendor Registrar";
+      el["kpi-role-subtitle"].textContent = "Registrasi vendor independen";
+    } else if (isBuyer && isVendor) {
       el["role-badge"].textContent = "Role: Buyer & Vendor";
       el["role-badge"].className =
         "hidden sm:inline-flex items-center px-3 py-1.5 rounded-lg text-xs font-semibold bg-indigo-500/20 text-indigo-200 border border-indigo-400/40";
@@ -684,7 +738,7 @@
       el["role-badge"].className =
         "hidden sm:inline-flex items-center px-3 py-1.5 rounded-lg text-xs font-semibold bg-indigo-500/20 text-indigo-200 border border-indigo-400/40";
       el["kpi-role-title"].textContent = "Enterprise Buyer";
-      el["kpi-role-subtitle"].textContent = "Pembuat Tender, Whitelist KYB & Finalisasi";
+      el["kpi-role-subtitle"].textContent = "Pembuat Tender & Finalisasi";
     } else if (isVendor) {
       el["role-badge"].textContent = "Role: Registered Vendor";
       el["role-badge"].className =
@@ -1473,7 +1527,7 @@
       return;
     }
 
-    const computed = computeLocalCommitment(bidAmountStr, rawSalt, state.account);
+    const computed = computeLocalCommitment(tenderId, bidAmountStr, rawSalt, state.account);
     if (!computed) {
       showToast("Input Tidak Valid", "Periksa nominal harga penawaran dan secret salt.", "error");
       return;
@@ -1631,7 +1685,8 @@
     const saltBytes32 = normalizeSaltToBytes32(rawSalt);
 
     el["preview-salt-bytes32"].textContent = saltBytes32 || "-";
-    const res = computeLocalCommitment(bidAmount, rawSalt, vendorAddr);
+    const tenderId = el["commit-tender-id"].value;
+    const res = computeLocalCommitment(tenderId, bidAmount, rawSalt, vendorAddr);
     el["preview-commitment-hash"].textContent = res ? res.commitmentHash : "-";
   }
 
@@ -1639,7 +1694,8 @@
     const amount = el["audit-calc-amount"].value;
     const vendor = el["audit-calc-vendor"].value.trim();
     const salt = el["audit-calc-salt"].value;
-    const res = computeLocalCommitment(amount, salt, vendor);
+    const tenderId = el["audit-calc-tender-id"].value;
+    const res = computeLocalCommitment(tenderId, amount, salt, vendor);
     el["audit-calc-result"].textContent = res ? res.commitmentHash : "-";
   }
 
@@ -1783,6 +1839,7 @@
     el["audit-calc-amount"].addEventListener("input", updateAuditorCalculator);
     el["audit-calc-vendor"].addEventListener("input", updateAuditorCalculator);
     el["audit-calc-salt"].addEventListener("input", updateAuditorCalculator);
+    el["audit-calc-tender-id"].addEventListener("input", updateAuditorCalculator);
     el["filter-audit-event"].addEventListener("change", renderAuditLogs);
     el["filter-audit-tender"].addEventListener("input", renderAuditLogs);
 

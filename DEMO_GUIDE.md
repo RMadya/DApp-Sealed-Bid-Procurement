@@ -10,11 +10,12 @@ Panduan ini mengikuti implementasi di `contracts/VeriBidProcurement.sol`,
 
 - Gunakan Node.js LTS dan npm. Jalankan perintah dari root proyek.
 - Jangan commit atau membagikan `.env`, private key, atau Pinata JWT.
-- Siapkan tiga akun MetaMask yang berbeda. Akun Buyer harus punya saldo untuk
-  deployment dan transaksi; masing-masing vendor perlu saldo untuk gas dan
-  Bid Bond.
-- Daftarkan dua alamat vendor sebelum demo (melalui UI Buyer atau
-  `DEMO_VENDOR_A_ADDRESS` / `DEMO_VENDOR_B_ADDRESS` di `.env`).
+- Siapkan akun deployer/buyer, wallet registrar KYB yang terpisah, dan wallet
+  vendor. Akun Buyer perlu saldo untuk deployment/transaksi; vendor perlu saldo
+  untuk gas dan Bid Bond.
+- Tetapkan `KYB_REGISTRAR_ADDRESS` pada `.env` ke wallet registrar independen
+  (bukan akun deployer/buyer). Daftarkan vendor dari UI menggunakan wallet
+  registrar sebelum demo.
 - Untuk demo dokumen nyata, siapkan PDF RKS dan proposal vendor. Upload ke
   Pinata sebelumnya jika perlu menghemat waktu demo.
 
@@ -27,12 +28,17 @@ npm run compile
 npm test
 ```
 
+Perubahan constructor dan skema commitment tidak kompatibel dengan deployment
+lama. Deploy ulang kontrak dan gunakan tender/commit baru; tender atau commit
+yang dibuat pada deployment lama tidak dapat dipindahkan ke kontrak baru.
+
 Isi `.env` dengan editor lokal. Untuk deploy CointMU, tetapkan
-`DEPLOYER_PRIVATE_KEY` pada akun Buyer yang didanai dan pastikan
+`DEPLOYER_PRIVATE_KEY` pada akun deployer/buyer yang didanai,
+`KYB_REGISTRAR_ADDRESS` pada akun registrar independen, dan pastikan
 `COINTMU_RPC_URL=http://127.0.0.1:8585` serta `COINTMU_CHAIN_ID=1912`.
 Untuk deploy lokal Hardhat ke node terpisah, `npm run deploy:local` memakai
-akun yang disediakan node. Konfigurasi `.env` vendor bersifat opsional; jika
-kosong, daftarkan vendor dari Dashboard Buyer.
+akun yang disediakan node. Registrar harus terpisah dari deployer; setelah
+deployment, hubungkan MetaMask ke wallet registrar untuk mendaftarkan vendor.
 
 ### Opsi A — CointMU Devnet (Chain ID 1912)
 
@@ -103,7 +109,7 @@ ABI tersebut berasal dari artifact kontrak yang sama. Alur tulis utama:
 | Aksi UI | Fungsi kontrak dan argumen |
 |---|---|
 | Buat tender | `createTender(string title, string rksCid, uint256 maxBudget, uint256 bidBond, uint256 commitDuration, uint256 revealDuration)` |
-| Daftar vendor | `registerVendor(address vendor, string companyName)` |
+| Daftar vendor (registrar KYB independen) | `registerVendor(address vendor, string companyName)` |
 | Commit | `commitBid(uint256 tenderId, bytes32 commitmentHash, string proposalCid)` dengan `msg.value` tepat sebesar Bid Bond tender |
 | Reveal | `revealBid(uint256 tenderId, uint256 bidAmount, bytes32 secretSalt)` |
 | Finalisasi | `finalizeTender(uint256 tenderId)` |
@@ -112,8 +118,9 @@ ABI tersebut berasal dari artifact kontrak yang sama. Alur tulis utama:
 
 Fungsi baca yang digunakan UI mencakup `getRoleStatus(address)`,
 `vendorCompanyNames(address)`, `tenderCount()`, `getTenders(uint256,uint256)`,
-`getTenderBidders(uint256)`, dan `getBid(uint256,address)`. Script deploy
-opsional memakai `batchRegisterVendors(address[],string[])`.
+`getTenderBidders(uint256)`, `getBid(uint256,address)`, dan pemeriksaan
+`hasRole` untuk mendeteksi registrar. Batch onboarding tersedia melalui
+`batchRegisterVendors(address[],string[])` dan hanya dapat dipanggil registrar.
 
 ABI juga memuat event yang dipakai audit trail:
 `TenderCreated`, `BidCommitted`, `BidRevealed`, `TenderFinalized`,
@@ -132,8 +139,9 @@ lain `CommitmentMismatch`, `IncorrectBidBond`, `InvalidTenderPhase`,
    ke chain yang cocok. Untuk presentasi yang dapat diulang tanpa internet,
    Hardhat Localhost biasanya paling terkendali.
 2. Pastikan Account 1 adalah deployer/pembuat tender (memiliki
-   `DEFAULT_ADMIN_ROLE` dan `BUYER_ROLE`). Account 2 dan 3 adalah vendor yang
-   sudah di-whitelist. Masukkan alamat mereka pada form vendor jika belum.
+   `DEFAULT_ADMIN_ROLE` dan `BUYER_ROLE`), Account 4 adalah registrar KYB
+   independen, dan Account 2 serta 3 adalah vendor. Hubungkan wallet Account 4
+   dan daftarkan vendor sebelum demo.
 3. Jika memakai Pinata, masukkan JWT di Pengaturan dan uji upload lebih dulu.
    JWT disimpan pada `localStorage` browser; gunakan token demo dengan akses
    minimum dan cabut setelah presentasi. Alternatifnya centang **Offline CID**.
@@ -144,7 +152,7 @@ lain `CommitmentMismatch`, `IncorrectBidBond`, `InvalidTenderPhase`,
    tersedia di IPFS, unggah PDF sungguhan dengan Pinata sebelum demo.
 5. Siapkan PDF kecil `RKS_Server_2026.pdf`, `Proposal_Teknis_A.pdf`, dan
    `Proposal_Teknis_B.pdf`; siapkan juga panel aplikasi sudah terbuka. Jangan
-   menunggu whitelist atau mengatur wallet dari nol setelah stopwatch dimulai.
+   menunggu pendaftaran KYB atau mengatur wallet dari nol setelah stopwatch dimulai.
    Secret bid disimpan oleh opsi autosave di `localStorage` browser, bukan
    di server; jangan hapus data browser atau pindah profil sebelum reveal.
    Nilai itu tidak dienkripsi oleh aplikasi, jadi jangan gunakan browser
@@ -238,22 +246,22 @@ hasil pemenang ditunjukkan.
 | **1. Mengapa memakai Commit-Reveal, bukan mengenkripsi harga lalu menyimpan ciphertext di blockchain?** | Blockchain bersifat publik; ciphertext tetap butuh mekanisme distribusi dan pengelolaan kunci. Kunci yang ditaruh on-chain juga publik, sedangkan server pemegang kunci menambah pihak tepercaya. VeriBid menyimpan commitment Keccak-256 saat `commitBid`, lalu memeriksa harga dan salt saat `revealBid`. Ini bukan enkripsi dan tidak menyembunyikan harga setelah reveal; vendor juga harus menjaga salt sampai fase reveal. |
 | **2. Mengapa file di IPFS, tetapi CID disimpan on-chain? Apakah CID menjamin file selalu tersedia?** | RKS/proposal yang besar disimpan off-chain untuk menghindari biaya storage blockchain. Kontrak menyimpan string CID pada `createTender` dan `commitBid`, sehingga referensi yang dicatat dapat diaudit dan perubahan konten menghasilkan CID berbeda pada IPFS yang benar. CID tidak menjamin pinning/availability; operator harus menjaga pin. Mode Offline di frontend hanya menghasilkan CID simulasi lokal, bukan bukti upload atau ketersediaan IPFS. |
 | **3. Bagaimana pola Pull-over-Push mencegah DoS dan reentrancy?** | `withdrawBidBond` membatasi klaim pada pemilik bid, menandai `bondResolved` dan mengurangi escrow sebelum external call (Checks-Effects-Interactions), lalu dilindungi `nonReentrant`. Kegagalan transfer me-revert seluruh perubahan. `slashBidBond`/`slashAllNonRevealed` juga memakai `nonReentrant`. Slashing massal memang loop sebanyak bidder; untuk settlement satu vendor, `slashBidBond` adalah operasi per pemanggilan yang konstan. |
-| **4. Bagaimana RBAC memastikan hanya aktor yang benar dapat bertindak?** | Kontrak memakai OpenZeppelin `AccessControl`. Constructor memberi deployer `DEFAULT_ADMIN_ROLE` dan `BUYER_ROLE`, serta menetapkan Buyer sebagai admin `VENDOR_ROLE`. `registerVendor` butuh Buyer; `createTender` butuh Buyer; commit butuh `VENDOR_ROLE`; `onlyBuyer(tenderId)` memastikan hanya buyer pembuat tender yang dapat membatalkan, finalisasi, atau slash. `notBuyer` melarang buyer mengikuti tender sendiri. |
+| **4. Bagaimana RBAC memastikan hanya aktor yang benar dapat bertindak?** | Kontrak memakai OpenZeppelin `AccessControl`. Constructor memberi deployer `DEFAULT_ADMIN_ROLE` dan `BUYER_ROLE`, serta menetapkan `VENDOR_REGISTRAR_ROLE` ke wallet KYB terpisah. Hanya registrar tersebut yang dapat mendaftarkan/mencabut vendor dan mengelola `VENDOR_ROLE`; role registrar tidak dapat diubah lewat `grantRole`/`revokeRole`, tetapi admin dapat memutarnya melalui `rotateVendorRegistrar` ke akun yang bukan Buyer maupun Vendor. Buyer-role wallet tidak dapat juga menjadi vendor atau ikut menawar tender mana pun. Karena kontrak tidak dapat membuktikan beneficial ownership antar-wallet, registrar harus memverifikasi pemilik manfaat secara independen. `onlyBuyer(tenderId)` memastikan hanya buyer pembuat tender yang dapat membatalkan, finalisasi, atau slash. |
 | **5. Apa kompromi gas dan data on-chain yang dibuat?** | Harga tidak ditulis pada commit; kontrak menyimpan hash, CID, state bidder/tender dan event. Ini mengurangi data sensitif dan menghindari penyimpanan dokumen penuh on-chain, tetapi tetap ada biaya untuk storage update, event, dan transfer. `getTenders` dipaginasi. `slashBidBond` bekerja per vendor; `slashAllNonRevealed` lebih praktis tetapi loop-nya tumbuh seiring jumlah bidder, sehingga tender besar dapat memilih slashing bertahap. `npm run test:gas` mengaktifkan gas reporter dari konfigurasi Hardhat. |
-| **6. Apa yang mencegah vendor menyalin commitment pesaing atau mengubah harga setelah commit?** | Hash mengikat `bidAmount`, `secretSalt`, dan `msg.sender`: Solidity `keccak256(abi.encodePacked(_bidAmount, _secretSalt, msg.sender))`, sama dengan kalkulasi Ethers.js frontend. Commit pesaing yang disalin tidak bisa direveal oleh alamat lain; perubahan harga atau salt menghasilkan `CommitmentMismatch`. Test mencakup copying/front-running dan tampering. Salt tetap harus dijaga privat oleh vendor sampai reveal. |
+| **6. Apa yang mencegah vendor menyalin commitment pesaing atau memakainya ulang pada tender lain?** | Hash menggunakan `abi.encode` dan mengikat versi, `block.chainid`, `address(this)`, `tenderId`, vendor, bid amount, dan salt melalui `COMMITMENT_TYPEHASH`. Commitment lintas vendor, tender, chain, atau deployment tidak cocok saat reveal. Perubahan harga atau salt juga menghasilkan `CommitmentMismatch`. Frontend kalkulator memakai network dan contract address terkonfigurasi serta tender ID yang dipilih. Salt harus tetap rahasia sampai reveal. |
 | **7. Dapatkah Buyer menunda finalisasi atau membatalkan tender setelah melihat harga? Apakah `block.timestamp` sama persis dengan jam dinding?** | `cancelTender` hanya tersedia selama Commit. Vendor yang reveal dapat menarik bond setelah `revealDeadline` tanpa menunggu `finalizeTender`, sehingga Buyer tidak dapat mengunci refund mereka dengan tidak bertindak. Fase memakai `block.timestamp` dengan batas eksplisit pada modifier; itu waktu blok yang ditentukan aturan jaringan, bukan jam dinding presisi. Kebijakan toleransi waktu perlu disesuaikan dengan chain; tie bid diputuskan oleh `bidOrder` commit paling awal, bukan urutan reveal. |
 
 ## 4. Referensi fungsi utama
 
 - `contracts/VeriBidProcurement.sol`: role, custom errors, event, phase
   modifiers, siklus tender, refund, slashing, dan view helper.
-- `scripts/deploy.js`: deploy, pendaftaran vendor opsional, ekspor ABI dan
-  metadata deployment.
+- `scripts/deploy.js`: deploy dengan alamat registrar KYB independen, ekspor
+  ABI dan metadata deployment.
 - `frontend/app.js`: kalkulasi commitment, upload Pinata/Offline CID,
   pemanggilan kontrak, error decoding, dan audit event.
 - `frontend/index.html`: field durasi, form vendor, mode simulasi fraud,
   withdraw, aksi Buyer, dan tabel audit.
 - `frontend/abi/VeriBidProcurement.json`: ABI dan metadata alamat deployment
   terakhir; jalankan deploy ulang untuk memperbaruinya pada jaringan target.
-- `test/VeriBidProcurement.test.js`: 24 skenario lifecycle, access control,
+- `test/VeriBidProcurement.test.js`: 28 skenario lifecycle, access control,
   tampering, timing, refund, slashing, dan edge case.

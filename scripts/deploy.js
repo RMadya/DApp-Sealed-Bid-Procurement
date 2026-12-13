@@ -4,8 +4,8 @@ const hre = require("hardhat");
 
 /**
  * Deploys VeriBidProcurement to the selected Hardhat network (CointMU Devnet,
- * Hardhat Localhost, or Custom RPC), optionally whitelists demo vendors from .env,
- * and exports the contract address + ABI directly to `frontend/abi/VeriBidProcurement.json`
+ * Hardhat Localhost, or Custom RPC) and exports the contract address + ABI to
+ * `frontend/abi/VeriBidProcurement.json`
  * and `deployments/<network>.json`.
  */
 async function main() {
@@ -19,6 +19,14 @@ async function main() {
   }
 
   const deployer = signers[0];
+  const vendorRegistrarAddress = (process.env.KYB_REGISTRAR_ADDRESS || "").trim();
+  if (!ethers.isAddress(vendorRegistrarAddress)) {
+    throw new Error("KYB_REGISTRAR_ADDRESS harus berisi alamat wallet registrar KYB yang valid.");
+  }
+  if (vendorRegistrarAddress.toLowerCase() === deployer.address.toLowerCase()) {
+    throw new Error("KYB registrar harus berbeda dari akun deployer/buyer.");
+  }
+
   const networkInfo = await ethers.provider.getNetwork();
   const chainId = Number(networkInfo.chainId);
   const balanceWei = await ethers.provider.getBalance(deployer.address);
@@ -28,7 +36,8 @@ async function main() {
   console.log("=================================================================");
   console.log(`Network Name     : ${network.name}`);
   console.log(`Chain ID         : ${chainId}`);
-  console.log(`Deployer (Buyer) : ${deployer.address}`);
+  console.log(`Deployer (Admin/Buyer) : ${deployer.address}`);
+  console.log(`KYB Registrar          : ${vendorRegistrarAddress}`);
   console.log(`Deployer Balance : ${ethers.formatEther(balanceWei)} Native Coin`);
   console.log("-----------------------------------------------------------------");
 
@@ -38,9 +47,9 @@ async function main() {
     );
   }
 
-  console.log("[1/3] Deploying VeriBidProcurement...");
+  console.log("[1/2] Deploying VeriBidProcurement...");
   const VeriBidFactory = await ethers.getContractFactory("VeriBidProcurement", deployer);
-  const veriBid = await VeriBidFactory.deploy();
+  const veriBid = await VeriBidFactory.deploy(vendorRegistrarAddress);
   await veriBid.waitForDeployment();
 
   const contractAddress = await veriBid.getAddress();
@@ -49,42 +58,8 @@ async function main() {
   console.log(`Contract Address : ${contractAddress}`);
   console.log(`Deploy Tx Hash   : ${deployTx ? deployTx.hash : "N/A"}`);
 
-  // Optional: Auto-whitelist demo vendors configured in .env
-  console.log("[2/3] Checking optional demo vendors from .env...");
-  const demoVendors = [
-    {
-      address: (process.env.DEMO_VENDOR_A_ADDRESS || "").trim(),
-      name: (process.env.DEMO_VENDOR_A_NAME || "PT Nusantara Cloud Solutions").trim(),
-    },
-    {
-      address: (process.env.DEMO_VENDOR_B_ADDRESS || "").trim(),
-      name: (process.env.DEMO_VENDOR_B_NAME || "CV Prima Infrastruktur Digital").trim(),
-    },
-  ].filter((v) => v.address.length > 0);
-
-  const validAddresses = [];
-  const validNames = [];
-  for (const vendor of demoVendors) {
-    if (!ethers.isAddress(vendor.address)) {
-      console.warn(`  [WARN] Melewati alamat vendor tidak valid: ${vendor.address}`);
-      continue;
-    }
-    validAddresses.push(vendor.address);
-    validNames.push(vendor.name || "Registered Demo Vendor");
-  }
-
-  if (validAddresses.length > 0) {
-    const regTx = await veriBid.batchRegisterVendors(validAddresses, validNames);
-    await regTx.wait();
-    for (let i = 0; i < validAddresses.length; i++) {
-      console.log(`  Registered Vendor: ${validNames[i]} (${validAddresses[i]})`);
-    }
-  } else {
-    console.log("  Tidak ada DEMO_VENDOR_* di .env. Vendor dapat didaftarkan melalui Dashboard Buyer.");
-  }
-
   // Export ABI + metadata for Frontend DApp and audit archive
-  console.log("[3/3] Exporting ABI & deployment metadata...");
+  console.log("[2/2] Exporting ABI & deployment metadata...");
   const contractArtifact = await artifacts.readArtifact("VeriBidProcurement");
 
   const deploymentPayload = {

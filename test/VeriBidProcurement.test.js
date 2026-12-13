@@ -35,31 +35,53 @@ describe("VeriBidProcurement — Comprehensive Security & Lifecycle Suite", func
   const COMMIT_DURATION = 3600; // 1 hour
   const REVEAL_DURATION = 1800; // 30 minutes
 
-  /**
-   * Helper mirroring Solidity: keccak256(abi.encodePacked(bidAmount, secretSalt, vendorAddress))
-   */
-  function makeCommitment(bidAmount, secretSalt, vendorAddress) {
-    return ethers.solidityPackedKeccak256(
-      ["uint256", "bytes32", "address"],
-      [bidAmount, secretSalt, vendorAddress]
+  const COMMITMENT_TYPEHASH = ethers.id(
+    "VeriBidCommitment(uint256 version,uint256 chainId,address contractAddress,uint256 tenderId,address vendor,uint256 amount,bytes32 salt)"
+  );
+
+  async function makeCommitment(veriBid, tenderId, bidAmount, secretSalt, vendorAddress) {
+    const network = await veriBid.runner.provider.getNetwork();
+    return ethers.keccak256(
+      ethers.AbiCoder.defaultAbiCoder().encode(
+        [
+          "bytes32",
+          "uint256",
+          "uint256",
+          "address",
+          "uint256",
+          "address",
+          "uint256",
+          "bytes32",
+        ],
+        [
+          COMMITMENT_TYPEHASH,
+          1n,
+          network.chainId,
+          await veriBid.getAddress(),
+          tenderId,
+          vendorAddress,
+          bidAmount,
+          secretSalt,
+        ]
+      )
     );
   }
 
   /**
    * Base deployment fixture with 1 Admin/Buyer, 1 Secondary Buyer, 3 Registered Vendors,
-   * and 1 Unregistered Public Auditor / Attacker.
+   * and a separate KYB registrar plus an unregistered attacker.
    */
   async function deployVeriBidFixture() {
-    const [adminBuyer, secondBuyer, vendorA, vendorB, vendorC, auditor] =
+    const [adminBuyer, secondBuyer, vendorA, vendorB, vendorC, auditor, outsider] =
       await ethers.getSigners();
 
     const VeriBidFactory = await ethers.getContractFactory("VeriBidProcurement");
-    const veriBid = await VeriBidFactory.deploy();
+    const veriBid = await VeriBidFactory.deploy(auditor.address);
     await veriBid.waitForDeployment();
 
     // Register 3 KYB-verified vendors
     await veriBid
-      .connect(adminBuyer)
+      .connect(auditor)
       .batchRegisterVendors(
         [vendorA.address, vendorB.address, vendorC.address],
         [
@@ -77,6 +99,7 @@ describe("VeriBidProcurement — Comprehensive Security & Lifecycle Suite", func
       vendorB,
       vendorC,
       auditor,
+      outsider,
     };
   }
 
@@ -135,6 +158,9 @@ describe("VeriBidProcurement — Comprehensive Security & Lifecycle Suite", func
         false,
         false,
       ]);
+      expect(
+        await veriBid.hasRole(await veriBid.VENDOR_REGISTRAR_ROLE(), auditor.address)
+      ).to.equal(true);
       expect(await veriBid.vendorCompanyNames(vendorA.address)).to.equal(
         "PT Nusantara Cloud Solutions"
       );
@@ -158,7 +184,7 @@ describe("VeriBidProcurement — Comprehensive Security & Lifecycle Suite", func
     });
 
     it("Should reject non-admin attempting to grant/revoke BUYER_ROLE or zero address", async function () {
-      const { veriBid, adminBuyer, secondBuyer, auditor } = await loadFixture(
+      const { veriBid, adminBuyer, secondBuyer, vendorA, auditor } = await loadFixture(
         deployVeriBidFixture
       );
       const DEFAULT_ADMIN_ROLE = await veriBid.DEFAULT_ADMIN_ROLE();
@@ -173,52 +199,118 @@ describe("VeriBidProcurement — Comprehensive Security & Lifecycle Suite", func
         veriBid.connect(adminBuyer).grantBuyerRole(ethers.ZeroAddress)
       ).to.be.revertedWithCustomError(veriBid, "ZeroAddress");
 
+      await expect(veriBid.connect(adminBuyer).grantBuyerRole(vendorA.address))
+        .to.be.revertedWithCustomError(veriBid, "ConflictingRoles")
+        .withArgs(vendorA.address);
+      await expect(veriBid.connect(adminBuyer).grantBuyerRole(auditor.address))
+        .to.be.revertedWithCustomError(veriBid, "ConflictingRoles")
+        .withArgs(auditor.address);
+
       await expect(
         veriBid.connect(adminBuyer).revokeBuyerRole(ethers.ZeroAddress)
       ).to.be.revertedWithCustomError(veriBid, "ZeroAddress");
     });
 
     it("Should validate vendor registration inputs and reject unauthorized callers", async function () {
-      const { veriBid, adminBuyer, auditor } = await loadFixture(
-        deployVeriBidFixture
-      );
-      const BUYER_ROLE = await veriBid.BUYER_ROLE();
+      const { veriBid, adminBuyer, secondBuyer, vendorA, auditor, outsider } =
+        await loadFixture(deployVeriBidFixture);
+      const VENDOR_REGISTRAR_ROLE = await veriBid.VENDOR_REGISTRAR_ROLE();
+      const VENDOR_ROLE = await veriBid.VENDOR_ROLE();
 
       await expect(
-        veriBid.connect(auditor).registerVendor(auditor.address, "PT Ilegal")
+        veriBid.connect(adminBuyer).grantRole(VENDOR_REGISTRAR_ROLE, outsider.address)
+      )
+        .to.be.revertedWithCustomError(veriBid, "UseVendorRegistryFunctions");
+
+      await expect(veriBid.connect(auditor).grantRole(VENDOR_ROLE, outsider.address))
+        .to.be.revertedWithCustomError(veriBid, "UseVendorRegistryFunctions");
+      await expect(veriBid.connect(auditor).revokeRole(VENDOR_ROLE, vendorA.address))
+        .to.be.revertedWithCustomError(veriBid, "UseVendorRegistryFunctions");
+      await expect(veriBid.connect(auditor).renounceRole(VENDOR_REGISTRAR_ROLE, auditor.address))
+        .to.be.revertedWithCustomError(veriBid, "UseVendorRegistryFunctions");
+      await expect(veriBid.connect(auditor).grantRole(VENDOR_REGISTRAR_ROLE, vendorA.address))
+        .to.be.revertedWithCustomError(veriBid, "UseVendorRegistryFunctions");
+      await expect(veriBid.connect(adminBuyer).grantRole(await veriBid.BUYER_ROLE(), vendorA.address))
+        .to.be.revertedWithCustomError(veriBid, "ConflictingRoles")
+        .withArgs(vendorA.address);
+
+      await expect(
+        veriBid.connect(outsider).registerVendor(outsider.address, "PT Ilegal")
       )
         .to.be.revertedWithCustomError(veriBid, "AccessControlUnauthorizedAccount")
-        .withArgs(auditor.address, BUYER_ROLE);
+        .withArgs(outsider.address, VENDOR_REGISTRAR_ROLE);
 
       await expect(
-        veriBid.connect(adminBuyer).registerVendor(ethers.ZeroAddress, "PT Kosong")
+        veriBid.connect(auditor).registerVendor(ethers.ZeroAddress, "PT Kosong")
       ).to.be.revertedWithCustomError(veriBid, "ZeroAddress");
 
       await expect(
-        veriBid.connect(adminBuyer).registerVendor(auditor.address, "")
+        veriBid.connect(auditor).registerVendor(outsider.address, "")
       ).to.be.revertedWithCustomError(veriBid, "EmptyCompanyName");
 
       await expect(
+        veriBid.connect(adminBuyer).registerVendor(outsider.address, "PT Buyer Bypass")
+      )
+        .to.be.revertedWithCustomError(veriBid, "AccessControlUnauthorizedAccount")
+        .withArgs(adminBuyer.address, VENDOR_REGISTRAR_ROLE);
+
+      await veriBid.connect(adminBuyer).grantBuyerRole(secondBuyer.address);
+      await expect(
+        veriBid.connect(secondBuyer).registerVendor(outsider.address, "PT Buyer Proxy")
+      )
+        .to.be.revertedWithCustomError(veriBid, "AccessControlUnauthorizedAccount")
+        .withArgs(secondBuyer.address, VENDOR_REGISTRAR_ROLE);
+
+      await expect(
+        veriBid.connect(auditor).registerVendor(adminBuyer.address, "PT Buyer")
+      )
+        .to.be.revertedWithCustomError(veriBid, "ConflictingRoles")
+        .withArgs(adminBuyer.address);
+
+      await expect(
         veriBid
-          .connect(adminBuyer)
-          .batchRegisterVendors([auditor.address], ["PT Satu", "PT Dua"])
+          .connect(auditor)
+          .batchRegisterVendors([outsider.address], ["PT Satu", "PT Dua"])
       ).to.be.revertedWithCustomError(veriBid, "ArrayLengthMismatch");
     });
 
-    it("Should allow buyer to revoke vendor without censoring already-committed bids", async function () {
-      const { veriBid, adminBuyer, vendorA, tenderId, commitDeadline, revealDeadline } =
+    it("Should rotate the independent vendor registrar without allowing buyer takeover", async function () {
+      const { veriBid, adminBuyer, auditor, outsider } = await loadFixture(
+        deployVeriBidFixture
+      );
+      const registrarRole = await veriBid.VENDOR_REGISTRAR_ROLE();
+
+      await expect(veriBid.connect(adminBuyer).rotateVendorRegistrar(adminBuyer.address))
+        .to.be.revertedWithCustomError(veriBid, "ConflictingRoles")
+        .withArgs(adminBuyer.address);
+
+      await expect(veriBid.connect(auditor).rotateVendorRegistrar(outsider.address))
+        .to.be.revertedWithCustomError(veriBid, "AccessControlUnauthorizedAccount")
+        .withArgs(auditor.address, await veriBid.DEFAULT_ADMIN_ROLE());
+
+      await expect(veriBid.connect(adminBuyer).rotateVendorRegistrar(outsider.address))
+        .to.emit(veriBid, "VendorRegistrarUpdated")
+        .withArgs(auditor.address, outsider.address, adminBuyer.address);
+
+      expect(await veriBid.vendorRegistrar()).to.equal(outsider.address);
+      expect(await veriBid.hasRole(registrarRole, auditor.address)).to.equal(false);
+      expect(await veriBid.hasRole(registrarRole, outsider.address)).to.equal(true);
+    });
+
+    it("Should allow registrar to revoke vendor without censoring already-committed bids", async function () {
+      const { veriBid, adminBuyer, auditor, vendorA, tenderId, commitDeadline, revealDeadline } =
         await loadFixture(deployWithActiveTenderFixture);
 
       const bidAmount = ethers.parseEther("80");
       const salt = ethers.id("anti-censorship-salt");
-      const hash = makeCommitment(bidAmount, salt, vendorA.address);
+      const hash = await makeCommitment(veriBid, tenderId, bidAmount, salt, vendorA.address);
 
       await veriBid
         .connect(vendorA)
         .commitBid(tenderId, hash, PROPOSAL_CID_A, { value: BID_BOND });
 
-      // Buyer revokes Vendor A after commit
-      await expect(veriBid.connect(adminBuyer).revokeVendor(vendorA.address))
+      // The independent KYB registrar revokes Vendor A after commit
+      await expect(veriBid.connect(auditor).revokeVendor(vendorA.address))
         .to.emit(veriBid, "VendorRevoked");
 
       // Vendor A cannot commit to new bids/tenders, but CAN reveal & withdraw existing bid
@@ -363,20 +455,20 @@ describe("VeriBidProcurement — Comprehensive Security & Lifecycle Suite", func
       // Prepare sealed bids off-chain
       const bidAmountA = ethers.parseEther("84.5");
       const saltA = ethers.id("secret-salt-vendor-a");
-      const commitA = makeCommitment(bidAmountA, saltA, vendorA.address);
+      const commitA = await makeCommitment(veriBid, tenderId, bidAmountA, saltA, vendorA.address);
 
       const bidAmountB = ethers.parseEther("91.0");
       const saltB = ethers.id("secret-salt-vendor-b");
-      const commitB = makeCommitment(bidAmountB, saltB, vendorB.address);
+      const commitB = await makeCommitment(veriBid, tenderId, bidAmountB, saltB, vendorB.address);
 
       // Vendor C commits 75 ETH but will intentionally ghost (fail to reveal)
       const bidAmountC = ethers.parseEther("75.0");
       const saltC = ethers.id("secret-salt-vendor-c");
-      const commitC = makeCommitment(bidAmountC, saltC, vendorC.address);
+      const commitC = await makeCommitment(veriBid, tenderId, bidAmountC, saltC, vendorC.address);
 
       // Verify on-chain pure helper matches off-chain ethers.solidityPackedKeccak256
       expect(
-        await veriBid.computeCommitmentHash(bidAmountA, saltA, vendorA.address)
+        await veriBid.computeCommitmentHash(tenderId, bidAmountA, saltA, vendorA.address)
       ).to.equal(commitA);
 
       // Phase 2: Sealed Commits
@@ -518,7 +610,7 @@ describe("VeriBidProcurement — Comprehensive Security & Lifecycle Suite", func
       const originalAmount = ethers.parseEther("85");
       const tamperedAmount = ethers.parseEther("70"); // Attacker tries lowering price
       const salt = ethers.id("salt-price-tamper");
-      const commitHash = makeCommitment(originalAmount, salt, vendorA.address);
+      const commitHash = await makeCommitment(veriBid, tenderId, originalAmount, salt, vendorA.address);
 
       await veriBid
         .connect(vendorA)
@@ -526,7 +618,9 @@ describe("VeriBidProcurement — Comprehensive Security & Lifecycle Suite", func
 
       await time.increaseTo(commitDeadline + 1n);
 
-      const expectedTamperedHash = makeCommitment(
+      const expectedTamperedHash = await makeCommitment(
+        veriBid,
+        tenderId,
         tamperedAmount,
         salt,
         vendorA.address
@@ -546,7 +640,7 @@ describe("VeriBidProcurement — Comprehensive Security & Lifecycle Suite", func
       const bidAmount = ethers.parseEther("85");
       const trueSalt = ethers.id("true-salt");
       const wrongSalt = ethers.id("wrong-salt");
-      const commitHash = makeCommitment(bidAmount, trueSalt, vendorA.address);
+      const commitHash = await makeCommitment(veriBid, tenderId, bidAmount, trueSalt, vendorA.address);
 
       await veriBid
         .connect(vendorA)
@@ -565,7 +659,7 @@ describe("VeriBidProcurement — Comprehensive Security & Lifecycle Suite", func
 
       const bidAmountA = ethers.parseEther("82");
       const saltA = ethers.id("vendor-a-secret");
-      const commitHashA = makeCommitment(bidAmountA, saltA, vendorA.address);
+      const commitHashA = await makeCommitment(veriBid, tenderId, bidAmountA, saltA, vendorA.address);
 
       // Vendor A submits valid commitment
       await veriBid
@@ -580,12 +674,99 @@ describe("VeriBidProcurement — Comprehensive Security & Lifecycle Suite", func
       await time.increaseTo(commitDeadline + 1n);
 
       // Even if Vendor B discovers bidAmountA & saltA, reveal FAILS because msg.sender != vendorA
-      const hashBoundToB = makeCommitment(bidAmountA, saltA, vendorB.address);
+      const hashBoundToB = await makeCommitment(veriBid, tenderId, bidAmountA, saltA, vendorB.address);
       await expect(
         veriBid.connect(vendorB).revealBid(tenderId, bidAmountA, saltA)
       )
         .to.be.revertedWithCustomError(veriBid, "CommitmentMismatch")
         .withArgs(commitHashA, hashBoundToB);
+    });
+
+    it("Should reject replaying a commitment in another tender", async function () {
+      const { veriBid, adminBuyer, vendorA, tenderId } = await loadFixture(
+        deployWithActiveTenderFixture
+      );
+      await veriBid
+        .connect(adminBuyer)
+        .createTender(TITLE, RKS_CID, MAX_BUDGET, BID_BOND, COMMIT_DURATION, REVEAL_DURATION);
+
+      const secondTenderId = 2n;
+      const amount = ethers.parseEther("82");
+      const salt = ethers.id("cross-tender-replay");
+      const firstTenderHash = await makeCommitment(
+        veriBid,
+        tenderId,
+        amount,
+        salt,
+        vendorA.address
+      );
+      const secondTenderHash = await makeCommitment(
+        veriBid,
+        secondTenderId,
+        amount,
+        salt,
+        vendorA.address
+      );
+
+      await veriBid
+        .connect(vendorA)
+        .commitBid(secondTenderId, firstTenderHash, PROPOSAL_CID_A, { value: BID_BOND });
+      const secondTender = await veriBid.getTender(secondTenderId);
+      await time.increaseTo(secondTender.commitDeadline + 1n);
+
+      await expect(
+        veriBid.connect(vendorA).revealBid(secondTenderId, amount, salt)
+      )
+        .to.be.revertedWithCustomError(veriBid, "CommitmentMismatch")
+        .withArgs(firstTenderHash, secondTenderHash);
+    });
+
+    it("Should domain-separate commitments across contract deployments", async function () {
+      const { veriBid, vendorA, auditor, tenderId } = await loadFixture(
+        deployWithActiveTenderFixture
+      );
+      const VeriBidFactory = await ethers.getContractFactory("VeriBidProcurement");
+      const otherContract = await VeriBidFactory.deploy(auditor.address);
+      await otherContract.waitForDeployment();
+
+      const amount = ethers.parseEther("82");
+      const salt = ethers.id("cross-deployment-replay");
+      const firstDomainHash = await veriBid.computeCommitmentHash(
+        tenderId,
+        amount,
+        salt,
+        vendorA.address
+      );
+      const otherDomainHash = await otherContract.computeCommitmentHash(
+        tenderId,
+        amount,
+        salt,
+        vendorA.address
+      );
+
+      expect(otherDomainHash).not.to.equal(firstDomainHash);
+    });
+
+    it("Should reject buyer-role accounts from bidding on other buyers' tenders", async function () {
+      const { veriBid, adminBuyer, secondBuyer, tenderId } = await loadFixture(
+        deployWithActiveTenderFixture
+      );
+      await veriBid.connect(adminBuyer).grantBuyerRole(secondBuyer.address);
+      const hash = await makeCommitment(
+        veriBid,
+        tenderId,
+        ethers.parseEther("82"),
+        ethers.id("buyer-proxy"),
+        secondBuyer.address
+      );
+
+      await expect(
+        veriBid
+          .connect(secondBuyer)
+          .commitBid(tenderId, hash, PROPOSAL_CID_A, { value: BID_BOND })
+      )
+        .to.be.revertedWithCustomError(veriBid, "BuyerCannotBid")
+        .withArgs(tenderId, secondBuyer.address);
     });
 
     it("Should REJECT bid exceeding maxBudget or equal to zero at reveal", async function () {
@@ -601,7 +782,7 @@ describe("VeriBidProcurement — Comprehensive Security & Lifecycle Suite", func
         .connect(vendorA)
         .commitBid(
           tenderId,
-          makeCommitment(overBudget, saltA, vendorA.address),
+          await makeCommitment(veriBid, tenderId, overBudget, saltA, vendorA.address),
           PROPOSAL_CID_A,
           { value: BID_BOND }
         );
@@ -609,7 +790,7 @@ describe("VeriBidProcurement — Comprehensive Security & Lifecycle Suite", func
         .connect(vendorB)
         .commitBid(
           tenderId,
-          makeCommitment(zeroBid, saltB, vendorB.address),
+          await makeCommitment(veriBid, tenderId, zeroBid, saltB, vendorB.address),
           PROPOSAL_CID_B,
           { value: BID_BOND }
         );
@@ -631,7 +812,7 @@ describe("VeriBidProcurement — Comprehensive Security & Lifecycle Suite", func
 
       const bidAmount = ethers.parseEther("80");
       const salt = ethers.id("phase-test");
-      const commitHash = makeCommitment(bidAmount, salt, vendorA.address);
+      const commitHash = await makeCommitment(veriBid, tenderId, bidAmount, salt, vendorA.address);
 
       // Exact commitDeadline is still valid for commitBid (inclusive boundary)
       await time.setNextBlockTimestamp(commitDeadline);
@@ -672,7 +853,7 @@ describe("VeriBidProcurement — Comprehensive Security & Lifecycle Suite", func
 
       const bidAmount = ethers.parseEther("80");
       const salt = ethers.id("early-reveal");
-      const commitHash = makeCommitment(bidAmount, salt, vendorA.address);
+      const commitHash = await makeCommitment(veriBid, tenderId, bidAmount, salt, vendorA.address);
 
       await veriBid
         .connect(vendorA)
@@ -724,17 +905,20 @@ describe("VeriBidProcurement — Comprehensive Security & Lifecycle Suite", func
         .withArgs(tenderId, auditor.address);
     });
 
-    it("Should REJECT buyer bidding on own tender (notBuyer anti-wash-bidding)", async function () {
+    it("Should REJECT buyers bidding or self-registering as vendors (anti-wash-bidding)", async function () {
       const { veriBid, adminBuyer, tenderId } = await loadFixture(
         deployWithActiveTenderFixture
       );
 
-      // Even if buyer registers themselves as a vendor, notBuyer must block them
-      await veriBid
-        .connect(adminBuyer)
-        .registerVendor(adminBuyer.address, "Self Entity");
+      await expect(
+        veriBid.connect(adminBuyer).registerVendor(adminBuyer.address, "Self Entity")
+      )
+        .to.be.revertedWithCustomError(veriBid, "AccessControlUnauthorizedAccount")
+        .withArgs(adminBuyer.address, await veriBid.VENDOR_REGISTRAR_ROLE());
 
-      const hash = makeCommitment(
+      const hash = await makeCommitment(
+        veriBid,
+        tenderId,
         ethers.parseEther("50"),
         ethers.id("wash"),
         adminBuyer.address
@@ -754,7 +938,9 @@ describe("VeriBidProcurement — Comprehensive Security & Lifecycle Suite", func
         deployWithActiveTenderFixture
       );
 
-      const hash = makeCommitment(
+      const hash = await makeCommitment(
+        veriBid,
+        tenderId,
         ethers.parseEther("80"),
         ethers.id("s"),
         vendorA.address
@@ -821,7 +1007,7 @@ describe("VeriBidProcurement — Comprehensive Security & Lifecycle Suite", func
         .connect(vendorA)
         .commitBid(
           tenderId,
-          makeCommitment(amountA, saltA, vendorA.address),
+          await makeCommitment(veriBid, tenderId, amountA, saltA, vendorA.address),
           PROPOSAL_CID_A,
           { value: BID_BOND }
         );
@@ -832,7 +1018,7 @@ describe("VeriBidProcurement — Comprehensive Security & Lifecycle Suite", func
         .connect(vendorB)
         .commitBid(
           tenderId,
-          makeCommitment(amountB, saltB, vendorB.address),
+          await makeCommitment(veriBid, tenderId, amountB, saltB, vendorB.address),
           PROPOSAL_CID_B,
           { value: BID_BOND }
         );
@@ -901,7 +1087,7 @@ describe("VeriBidProcurement — Comprehensive Security & Lifecycle Suite", func
         .connect(vendorA)
         .commitBid(
           tenderId,
-          makeCommitment(tiedBid, saltA, vendorA.address),
+          await makeCommitment(veriBid, tenderId, tiedBid, saltA, vendorA.address),
           PROPOSAL_CID_A,
           { value: BID_BOND }
         );
@@ -911,7 +1097,7 @@ describe("VeriBidProcurement — Comprehensive Security & Lifecycle Suite", func
         .connect(vendorB)
         .commitBid(
           tenderId,
-          makeCommitment(tiedBid, saltB, vendorB.address),
+          await makeCommitment(veriBid, tenderId, tiedBid, saltB, vendorB.address),
           PROPOSAL_CID_B,
           { value: BID_BOND }
         );
@@ -950,7 +1136,13 @@ describe("VeriBidProcurement — Comprehensive Security & Lifecycle Suite", func
         .connect(vendorA)
         .commitBid(
           tenderId,
-          makeCommitment(ethers.parseEther("80"), ethers.id("a"), vendorA.address),
+          await makeCommitment(
+            veriBid,
+            tenderId,
+            ethers.parseEther("80"),
+            ethers.id("a"),
+            vendorA.address
+          ),
           PROPOSAL_CID_A,
           { value: BID_BOND }
         );
@@ -958,7 +1150,13 @@ describe("VeriBidProcurement — Comprehensive Security & Lifecycle Suite", func
         .connect(vendorB)
         .commitBid(
           tenderId,
-          makeCommitment(ethers.parseEther("85"), ethers.id("b"), vendorB.address),
+          await makeCommitment(
+            veriBid,
+            tenderId,
+            ethers.parseEther("85"),
+            ethers.id("b"),
+            vendorB.address
+          ),
           PROPOSAL_CID_B,
           { value: BID_BOND }
         );
@@ -996,7 +1194,7 @@ describe("VeriBidProcurement — Comprehensive Security & Lifecycle Suite", func
         .connect(vendorA)
         .commitBid(
           tenderId,
-          makeCommitment(bidAmount, salt, vendorA.address),
+          await makeCommitment(veriBid, tenderId, bidAmount, salt, vendorA.address),
           PROPOSAL_CID_A,
           { value: BID_BOND }
         );
@@ -1019,7 +1217,13 @@ describe("VeriBidProcurement — Comprehensive Security & Lifecycle Suite", func
         .connect(vendorA)
         .commitBid(
           tenderId,
-          makeCommitment(ethers.parseEther("88"), ethers.id("c"), vendorA.address),
+          await makeCommitment(
+            veriBid,
+            tenderId,
+            ethers.parseEther("88"),
+            ethers.id("c"),
+            vendorA.address
+          ),
           PROPOSAL_CID_A,
           { value: BID_BOND }
         );
@@ -1053,7 +1257,13 @@ describe("VeriBidProcurement — Comprehensive Security & Lifecycle Suite", func
           .connect(vendorA)
           .commitBid(
             tenderId,
-            makeCommitment(ethers.parseEther("88"), ethers.id("c2"), vendorA.address),
+            await makeCommitment(
+              veriBid,
+              tenderId,
+              ethers.parseEther("88"),
+              ethers.id("c2"),
+              vendorA.address
+            ),
             PROPOSAL_CID_A,
             { value: BID_BOND }
           )
@@ -1123,7 +1333,7 @@ describe("VeriBidProcurement — Comprehensive Security & Lifecycle Suite", func
         .connect(vendorA)
         .commitBid(
           1n,
-          makeCommitment(bidAmount, salt, vendorA.address),
+          await makeCommitment(veriBid, 1n, bidAmount, salt, vendorA.address),
           PROPOSAL_CID_A,
           { value: BID_BOND }
         );
